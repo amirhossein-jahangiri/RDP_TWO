@@ -1,0 +1,77 @@
+name: Linux RDP via XRDP + Tailscale
+
+on:
+  workflow_dispatch:
+
+jobs:
+  linux-rdp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Update system and install desktop environment + XRDP
+        run: |
+          sudo apt update -y
+          sudo apt upgrade -y
+          sudo apt install -y ubuntu-desktop xfce4 xfce4-goodies xrdp dbus-x11 xorgxrdp
+          echo "xfce4-session" | sudo tee /etc/skel/.xsession
+          sudo systemctl enable xrdp
+          sudo systemctl start xrdp
+          # Allow RDP port
+          sudo ufw allow 3389/tcp || true
+          sudo ufw reload || true
+
+      - name: Install Tailscale
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+
+      - name: Establish Tailscale Connection
+        run: |
+          sudo tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-linux-runner-$GITHUB_RUN_ID
+          
+          # Wait for Tailscale to assign an IP
+          sleep 10
+          TAILSCALE_IP=$(sudo tailscale ip -4)
+          if [ -z "$TAILSCALE_IP" ]; then
+            echo "Error: Tailscale IP not assigned"
+            exit 1
+          fi
+          echo "TAILSCALE_IP=$TAILSCALE_IP" >> $GITHUB_ENV
+
+      - name: Create RDP User with Secure Password
+        run: |
+          PASSWORD=$(openssl rand -base64 12)
+          sudo adduser --gecos "" --disabled-password rdpuser
+          echo "rdpuser:$PASSWORD" | sudo chpasswd
+          sudo usermod -aG sudo rdpuser
+          sudo usermod -aG xrdp rdpuser
+          echo "RDP_USER=rdpuser" >> $GITHUB_ENV
+          echo "RDP_PASS=$PASSWORD" >> $GITHUB_ENV
+
+      - name: Verify RDP Accessibility
+        run: |
+          echo "Testing RDP connectivity on $TAILSCALE_IP:3389..."
+          timeout 5 bash -c "</dev/tcp/$TAILSCALE_IP/3389" && echo "RDP port is open" || echo "RDP port check failed (normal if just started)"
+
+      - name: Show Connection Info
+        run: |
+          echo ""
+          echo "=== Linux RDP Access ==="
+          echo "Address: ${{ env.TAILSCALE_IP }}"
+          echo "Port: 3389"
+          echo "Username: ${{ env.RDP_USER }}"
+          echo "Password: ${{ env.RDP_PASS }}"
+          echo "Desktop: XFCE (lightweight)"
+          echo "Connection: Use Remote Desktop client (mstsc) via Tailscale IP"
+          echo "Note: First connection may take 30-60 seconds to initialize desktop"
+          echo "=========================="
+          echo ""
+
+      - name: Maintain Connection
+        run: |
+          echo "Session is now active. Use RDP client to connect."
+          echo "Runner will stay alive until manually cancelled."
+          while true; do
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Session active - Connected via Tailscale"
+            sleep 300
+          done
